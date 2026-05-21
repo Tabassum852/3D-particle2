@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js + MediaPipe Hands Boilerplate</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: sans-serif;
+        }
+
+        /* Container holding the canvas and mirrored hidden/visible webcam preview */
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #three-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #webcam {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 240px;
+            height: 135px;
+            transform: scaleX(-1); /* Mirror webcam to make it intuitive */
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            z-index: 10;
+            background: #000;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 1.5rem;
+            z-index: 20;
+            pointer-events: none;
+            transition: opacity 0.5s ease;
+        }
+    </style>
+
+    <!-- Import Three.js via ES Modules -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loading">Initializing Camera & AI Tracking...</div>
+    <div id="container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="three-canvas"></canvas>
+    </div>
+
+    <!-- Import MediaPipe Tasks-Vision Client Library -->
+    <script type="module">
+        import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/vision_bundle.mjs";
+        import * as THREE from 'three';
+
+        // --- GLOBAL VARIABLES ---
+        let handLandmarker = undefined;
+        let webcamElement = document.getElementById("webcam");
+        let loadingElement = document.getElementById("loading");
+        
+        let scene, camera, renderer, particleSystem;
+        const PARTICLE_COUNT = 1000;
+        let basePositions = new Float32Array(PARTICLE_COUNT * 3); // Cache initial arrangement
+
+        // --- 1. INITIALIZE MEDIAPIPE HAND LANDMARKER ---
+        async function initTracking() {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
+            );
+            
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 2
+            });
+            
+            startCamera();
+        }
+
+        // --- 2. ACTIVATE WEBCAM ACCESSIBILITY ---
+        function startCamera() {
+            const constraints = {
+                video: { width: 1280, height: 720, facingMode: "user" }
+            };
+
+            navigator.mediaDevices.getUserMedia(constraints)
+                .then((stream) => {
+                    webcamElement.srcObject = stream;
+                    webcamElement.addEventListener("loadeddata", () => {
+                        loadingElement.style.opacity = 0; // Hide loading notice
+                        initThreeJS();
+                        animate();
+                    });
+                })
+                .catch((err) => {
+                    console.error("Webcam access denied or unavailable: ", err);
+                    loadingElement.innerText = "Failed to access webcam. Please check permissions.";
+                });
+        }
+
+        // --- 3. SET UP THREE.JS GRAPHICS SCENE ---
+        function initThreeJS() {
+            const canvas = document.getElementById("three-canvas");
+            
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050505, 0.05);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 5;
+
+            renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+            // Generate Particle Object Architecture
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            // Populate starting points randomly inside a sphere formation
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                
+                // Random spherical coordinates
+                const u = Math.random();
+                const v = Math.random();
+                const theta = u * 2.0 * Math.PI;
+                const phi = Math.acos(2.0 * v - 1.0);
+                const r = Math.cbrt(Math.random()) * 2.5; // Radius dispersion limit
+
+                positions[i3]     = r * Math.sin(phi) * Math.cos(theta);
+                positions[i3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+                positions[i3 + 2] = r * Math.cos(phi);
+
+                // Cache original structure array
+                basePositions[i3]     = positions[i3];
+                basePositions[i3 + 1] = positions[i3 + 1];
+                basePositions[i3 + 2] = positions[i3 + 2];
+
+                // Vibrant cyber colors (Cyan to Magenta mix)
+                colors[i3]     = 0.2 + Math.random() * 0.4;
+                colors[i3 + 1] = 0.6 + Math.random() * 0.4;
+                colors[i3 + 2] = 0.9;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            // Soft glowing dot look
+            const material = new THREE.PointsMaterial({
+                size: 0.04,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+
+            // Responsive window resizing adjustment
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 4. CONTINUOUS LOOP & TRACKING PIPELINE ---
+        let lastVideoTime = -1;
+        
+        function animate() {
+            requestAnimationFrame(animate);
+
+            let now = performance.now();
+            let positions = particleSystem.geometry.attributes.position.array;
+
+            // Compute Tracking Framework if the video asset has updated frames
+            if (webcamElement.currentTime !== lastVideoTime) {
+                lastVideoTime = webcamElement.currentTime;
+                
+                const startTimeMs = performance.now();
+                const detections = handLandmarker.detectForVideo(webcamElement, startTimeMs);
+
+                if (detections.landmarks && detections.landmarks.length > 0) {
+                    // Extract Primary Tracked Hand data
+                    const hand1 = detections.landmarks[0];
+                    
+                    // Landmark index 0 = Wrist, index 8 = Index Finger Tip
+                    const wrist = hand1[0];
+                    const indexTip = hand1[8];
+
+                    // Convert Normalized Camera Spaces [0..1] to WebGL Spaces [-3..3]
+                    // MediaPipe X coordinates are inverted compared to mirrored views
+                    const targetX = -(indexTip.x - 0.5) * 6; 
+                    const targetY = -(indexTip.y - 0.5) * 4;
+                    const targetZ = -(indexTip.z) * 5; // Depth tracking component
+
+                    // Force pull particles aggressively toward the index tip's position
+                    for (let i = 0; i < PARTICLE_COUNT; i++) {
+                        const i3 = i * 3;
+                        
+                        // Gravitational vector attraction formula
+                        positions[i3]     += (targetX - positions[i3])     * 0.04;
+                        positions[i3 + 1] += (targetY - positions[i3 + 1]) * 0.04;
+                        positions[i3 + 2] += (targetZ - positions[i3 + 2]) * 0.04;
+                    }
+                } else {
+                    // No hands tracked? Calmly transition particles back to base home formation
+                    for (let i = 0; i < PARTICLE_COUNT; i++) {
+                        const i3 = i * 3;
+                        positions[i3]     += (basePositions[i3]     - positions[i3])     * 0.02;
+                        positions[i3 + 1] += (basePositions[i3 + 1] - positions[i3 + 1]) * 0.02;
+                        positions[i3 + 2] += (basePositions[i3 + 2] - positions[i3 + 2]) * 0.02;
+                    }
+                }
+                // Inform WebGL context that positional coordinates shifted
+                particleSystem.geometry.attributes.position.needsUpdate = true;
+            }
+
+            // Gentle decorative ambient rotation override
+            particleSystem.rotation.y = now * 0.0001;
+            particleSystem.rotation.x = now * 0.00005;
+
+            renderer.render(scene, camera);
+        }
+
+        // Initialize script launch chain
+        initTracking();
+    </script>
+</body>
+</html>
+
